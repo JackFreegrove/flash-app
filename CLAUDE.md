@@ -1,5 +1,5 @@
 # Snapshot Co — Project Memory for Claude Code
-# Last updated: 17 September 2026 (session 10 — storage.objects UPDATE RLS fix)
+# Last updated: 6 December 2026 (session — storage privacy fix step 1, CRON_SECRET, doc reconciliation)
 
 ---
 
@@ -15,7 +15,7 @@ No app download required. The constraints are the product.
 | | |
 |---|---|
 | Vercel (live) | flash-app-gamma.vercel.app |
-| Domain (purchased, DNS not yet connected) | eventsnapshotco.com |
+| Domain (connected, live) | eventsnapshotco.com — verified 2026-12-03, HTTP 200, same build as flash-app-gamma |
 | GitHub | github.com/JackFreegrove/flash-app |
 | Deployment | GitHub main → Vercel auto-deploy (~60 seconds) |
 
@@ -32,8 +32,12 @@ No app download required. The constraints are the product.
 | Storage | Supabase Storage (bucket: `photos`) |
 | Payments | Stripe (TEST MODE) via Vercel serverless functions (`/api`) |
 | Email | Resend (`hello@eventsnapshotco.com`) |
-| Hosting | Vercel (Hobby plan — one daily cron included) |
+| Hosting | Vercel (Hobby plan — confirmed via API error 2026-12-05; one daily cron included) |
 | Repo | GitHub (`JackFreegrove/flash-app`) |
+
+**Hobby plan constraints:** runtime log retention is ~1 hour, so verify scheduled crons via DB state
+(`storage_cleaned`, `expires_at`, notification columns) rather than Vercel logs for anything older than
+that. **Vercel Pro is required before taking real payments** — Hobby plan terms restrict commercial use.
 
 **Dev machine:** Windows 11 Pro — **Project path:** `C:\Users\Jack\flash-app`
 
@@ -114,7 +118,8 @@ const TIER_EXPIRY_DAYS = { momento: 5,  classic: 14, premium: 60 };
 | Classic | €99   | 100       | 5 each  | 14 days    | Add-on €15/yr |
 | Premium | €199  | Unlimited | 10 each | 60 days    | 1 year free   |
 
-Archive add-on: €15/year (Stripe subscription, separate from tier purchase)
+Archive add-on: €15/year (Stripe subscription, separate from tier purchase). **As advertised, this
+does not currently function — see §7.**
 
 Venue licensing (direct sales only — NOT on consumer pricing page):
 - Partner €1,200/yr | Professional €2,500/yr | Enterprise €4,500/yr
@@ -125,6 +130,7 @@ const ADMIN_EMAIL        = 'eventsnapshotco@gmail.com';   // demo event creation
 const MAX_PHOTO_DIMENSION = 1200;                          // long-edge px cap before upload
 const MAX_UPLOAD_BYTES   = 800 * 1024;                    // 800 KB target for compression loop
 const QUALITY_STEPS      = [0.85, 0.75, 0.65, 0.55];     // adaptive JPEG quality steps
+const SIGNED_URL_EXPIRY_SECONDS = 3600;                   // album view signed URLs (added 2026-12-06)
 const QR_CANVAS_SIZE     = 400;
 const GUEST_NAME_MAX_LEN = 60;
 ```
@@ -191,6 +197,8 @@ Dropped in forensic audit (May 2026): `guests` table (was legacy, 0 rows), `phot
 **Storage path format:** `{event-id}/{sanitised taker name} {shot number}.jpg`
 e.g. `a3f8b2c1-4d2e-…/Uncle Dave 3.jpg`
 If `sanitiseName(takerName)` returns empty (e.g. all-emoji input), `'guest'` is used as fallback.
+**Known defect:** two different guests entering the identical display name at the same event collide
+on this path — see §7.
 
 ---
 
@@ -220,7 +228,8 @@ Backs the `photos` INSERT policy `Guests can insert photos within event and shot
 `reveal_time` is still in the future AND the taker's existing photo count is under `photos_per_guest`
 (counted with `FOR UPDATE` locking to serialise concurrent shutter taps). Exists because a plain
 policy expression can't read `events.reveal_time` for a private event, and can't take a row lock —
-both require running with elevated read access.
+both require running with elevated read access. **Counts by `taker_name` string, not by guest
+session or device — see §7's same-name collision item.**
 
 **`check_photo_select_allowed(p_event_id uuid)`**
 Backs the `photos` SELECT policy `Photos visible after reveal or to host`
@@ -257,7 +266,8 @@ once anon_select_guest_sessions was dropped, a plain INSERT with `.select()` (Po
 handed back — with none available to anon, every session creation failed with 42501 and
 rolled back entirely, even though the INSERT's own WITH CHECK (check_guest_session_insert_allowed)
 passed. The function performs the insert and returns the id directly, sidestepping the
-RETURNING-visibility check (fixed 2026-09-15).
+RETURNING-visibility check (fixed 2026-09-15). **Nothing here (or anywhere else) checks for an
+existing session with the same `taker_name` at the same event — see §7's same-name collision item.**
 
 **`check_storage_upload_allowed(p_event_id uuid)`**
 Backs both `storage.objects` write policies: the INSERT policy `Allow uploads to valid event
@@ -325,7 +335,6 @@ return zero rows for anything the caller can't already see, which is exactly wha
 - Guest browser camera — rear/front toggle, shot countdown, film strip thumbnails
 - Photo capture: resize to 1200px long edge → adaptive JPEG compression (target 800 KB, quality loop 0.85 → 0.55) → upload with retry → createObjectURL preview
 - Album reveal with countdown timer (tier-aware expiry: 5/14/60 days)
-- Archive add-on subscription (€15/yr)
 - Host approval gate — public albums require host sign-off before guests can view
 - Guest-facing album view (GuestAlbumView) — read-only, 3-column grid
 - Guest session persistence — device fingerprint, resume with correct shot count, email capture
@@ -340,6 +349,11 @@ return zero rows for anything the caller can't already see, which is exactly wha
 - Download All button in host album view (zip via fflate)
 - Album sort toggle — chronological vs grouped by photographer
 - Privacy Policy DPO section — dedicated `## Data Protection Officer` heading between sections 1 and 2, showing Jack Freegrove / eventsnapshotco@gmail.com; source has `// TODO` to update email once Google Workspace is live. `renderMarkdown` strips `//` lines so they are invisible on the rendered page.
+- Album photos served via signed URLs (`createSignedUrls`, 1hr expiry) since commit `cee3cd6` (2026-12-06), replacing `getPublicUrl`. **This is step 1 of the storage-privacy fix only — the bucket is still public and the SELECT policy is still permissive, so this change alone does not yet restrict who can view photos. See §7.**
+
+**Not actually working despite being purchasable — see §7:** Archive add-on subscription (€15/yr)
+and Premium's advertised "1 year free" archive. Both can be bought/applied, but neither protects
+an event's photos from the cleanup cron (confirmed from code 2026-12-06).
 
 ### Claude Code hooks (23 June 2026)
 See section 13 for full detail. Summary:
@@ -362,7 +376,7 @@ All emails sent from `hello@eventsnapshotco.com` via Resend. Failures are silent
 | 2 | Event created + QR URL | App.jsx `handleCreate` after Supabase insert | **Live** — POST to `/api/send-event-created`, fire-and-forget |
 | 3 | Album reveal | Cron: `reveal_time <= now() AND reveal_notified_at IS NULL` | **Built, dormant** — needs Vercel Pro |
 | 4 | 48h expiry warning | Cron: `expires_at <= now()+48h AND expiry_notified_at IS NULL` | **Built, dormant** |
-| 5 | Archive upsell | Same cron tick as Email 4 (skipped if archive entitlement exists) | **Built, dormant** |
+| 5 | Archive upsell | Same cron tick as Email 4 (skipped if archive entitlement exists) | **Built, dormant** — the skip condition itself is dead code; see §7, archive entitlements are never written |
 
 Idempotency: `reveal_notified_at` and `expiry_notified_at` columns on `events` prevent duplicate sends.
 
@@ -370,9 +384,11 @@ Idempotency: `reveal_notified_at` and `expiry_notified_at` columns on `events` p
 - Handler: `api/cron-cleanup-storage.js`
 - Schedule: daily 03:00 UTC (`0 3 * * *`) — **active**, Hobby-compatible
 - Deletes storage for events where `expires_at <= now() AND archived = false AND archive_expires_at IS NULL AND storage_cleaned = false`
-- Belt-and-suspenders: also skips if host has an `archive` entitlement row
+- Belt-and-suspenders: also skips if host has an `archive` entitlement row — **this entitlement is never actually written; see §7**
 - Batch deletes in groups of 100; marks `storage_cleaned = true` only after all batches succeed
+- **Lists objects via a single `.list(event.id)` call with no options — defaults to `limit: 100`; events with more than 100 photos keep the remainder forever. See §7.**
 - Logs: events processed, events skipped, files deleted, errors
+- `CRON_SECRET` bearer auth required since commit `3778b77` (2026-09-18) — **the secret itself was never set in Vercel until 2026-12-06**, so every nightly run 401'd for over two months. Fixed; see DECISION_LOG.md.
 
 ---
 
@@ -380,14 +396,65 @@ Idempotency: `reveal_notified_at` and `expiry_notified_at` columns on `events` p
 
 | Task | Blocker |
 |---|---|
-| Activate dormant email crons (Emails 3–6) | Vercel Pro upgrade (~Wednesday week). See DORMANT_CRONS.md |
+| Activate dormant email crons (Emails 3–6) | at Vercel Pro upgrade. See DORMANT_CRONS.md |
 | Supabase Pro upgrade | Same date — prevents free tier pausing under load |
 | Switch Stripe to live mode | After Professional Indemnity Insurance confirmed. **DO NOT switch without explicit instruction.** |
 | Professional Indemnity Insurance | ~€300–500/year — Jack to arrange |
-| Connect EventSnapshotCo.com to Vercel | DNS — waiting on domain registrar transfer |
-| Tighten Storage SELECT RLS policy | Guests should only be able to read their own event's photos |
-| Transactional email domain auth | hello@eventsnapshotco.com sending via Resend — confirm DKIM/SPF once DNS is live |
-| **Tighten event_analytics RLS to owning host** | **Live cross-tenant exposure, found 2026-09-17, next priority:** SELECT and UPDATE policies (`Authenticated users can read analytics` / `...update reveal_opened`) are `to authenticated` with unscoped `true` — any logged-in host account can read or modify any other host's event analytics right now, no special conditions needed. Needs host_id = auth.uid() scoping, likely via a SECURITY DEFINER function per the §5A pattern. |
+| Transactional email domain auth | hello@eventsnapshotco.com sending via Resend — confirm DKIM/SPF now that DNS is live |
+
+### Open findings — verified from code and live checks (2026-12-03 to 2026-12-06)
+
+- **Photo storage still publicly readable.** The `photos` bucket has `public = true`, and the
+  `storage.objects` SELECT policy `Allow public reads` only checks `bucket_id = 'photos'` — no
+  reveal/approval/ownership condition at all. *Evidence:* confirmed 2026-12-03 — `anon` could list
+  and read photos of a private, unapproved event directly via SQL. **Plan:** app switched to signed
+  URLs (**DONE**, commit `cee3cd6`, 2026-12-06) → unique-per-session upload paths + drop `upsert:true`
+  → strict SELECT policy (no pre-reveal carve-out) → bucket set private. The bucket is still public
+  and the SELECT policy is still permissive today — no access-rule change has landed yet.
+- **Same-name collision.** Two guests entering the identical display name at one event silently
+  share one storage path and one photo quota. *Evidence (confirmed from code, 2026-12-06):*
+  `GuestCamera.takeShot`'s path is `${event.id}/${sanitiseName(takerId) || 'guest'} ${shots.length + 1}.jpg`
+  with `upsert:true` — a second device using the same name overwrites the first guest's file; and
+  `check_photo_insert_allowed` counts `WHERE event_id = ... AND taker_name = ...`, so the two guests
+  share one combined quota rather than one each.
+- **`cron-cleanup-storage`'s 100-item list limit.** `.list(event.id)` is called with no options, so
+  it defaults to `limit: 100` (Supabase JS docs). For any event with more than 100 photos (possible
+  on Premium's unlimited-guest tier), only the first 100 get deleted and the rest are orphaned
+  permanently once `storage_cleaned` flips to `true` — nothing re-queues a "clean" event.
+- **Archive add-on and Premium's "1 year free archive" do not protect anything.** *Evidence
+  (confirmed from code, 2026-12-06):* `stripe-webhook.js`'s `ENTITLEMENT_TIERS` set is
+  `{momento, classic, premium}` — `'archive'` isn't in it, so a standalone Archive purchase's
+  `checkout.session.completed` event is silently dropped with no entitlement row ever written.
+  Separately, no code path anywhere writes `events.archived` or `events.archive_expires_at` — both
+  are only ever initialized `false`/`null` at event creation. `cron-cleanup-storage`'s skip
+  conditions are therefore never triggered by either path: **photos are deleted at the normal tier
+  expiry regardless of whether Archive was purchased or is "included" with Premium.**
+- **Leaked password protection disabled.** Supabase security advisor
+  (`auth_leaked_password_protection`, WARN) — HaveIBeenPwned checking is off for Auth. Requires
+  Supabase Pro (dashboard returned "available on Pro Plans and up", 2026-12-06). Enable at Pro
+  upgrade.
+- **Admin `AnalyticsDashboard` queries `event_analytics` directly from the browser** (App.jsx
+  ~1821) as the signed-in admin. Since the 2026-09-18 host-scoping migration, RLS only returns rows
+  for events the admin account itself owns — so the cross-host admin view will show only the
+  admin's own events. Side effect of the 09-18 fix, never checked. **UNVERIFIED in practice**
+  (table empty). Fix later via a server-side/admin path, not by loosening RLS.
+- **`STRIPE_SECRET_KEY` Vercel configuration issues.** Set for `development, preview, production`
+  (breaks the Production/Preview-only pattern every other server secret follows), stored as Vercel
+  `type: encrypted` rather than `sensitive` (flagged by Vercel's own scanner,
+  `securityIssues: ["readable-secret"]`), and its TEST-mode value was incidentally displayed in a
+  Claude Code transcript on 2026-12-06. **Action:** remove the `development` target, re-add as
+  `sensitive`, roll the test key in Stripe's dashboard.
+- **Stripe price IDs hardcoded in two places.** `PRICES` in `src/App.jsx` and `VALID_PRICES` in
+  `api/create-checkout-session.js` both hardcode the same four price IDs independently — both must
+  be updated together at go-live, and it's easy to update one and miss the other.
+- **Host dashboard / UI gaps.** `HostDashboard` shows only the most recently created event — a host
+  with multiple past events has no UI path to any album but the newest. The "Expires in N days"
+  display reflects the tier's configured length (`TIER_EXPIRY_DAYS`), not the actual remaining time
+  from `expires_at`. `handleDownloadAll`'s zip filename sanitiser strips hyphens along with every
+  other non-alphanumeric character, with no word-boundary preserved.
+- **Legacy non-UUID storage folders.** `Demo Event ef67caf3` (1 object) and `First Ever Photo`
+  (5 objects) in the `photos` bucket predate the current `{event-uuid}/...` path convention and
+  don't correspond to any `events` row. To delete once the storage-privacy fix lands.
 
 **Resolved 2026-09-15/16:** `guest_sessions` had two RLS vulnerabilities not previously listed
 here — the SELECT policy exposed every guest's email, taker name, and device fingerprint to any
@@ -408,6 +475,14 @@ grant. Also verified end-to-end via the actual app client — real anon key, rea
 from the running dev server — where an upload followed by a retry against the same path returned
 the same object id with the retried bytes persisted. Fixed — see DECISION_LOG.md.
 
+**Resolved 2026-09-18:** `event_analytics`'s SELECT and UPDATE policies were unscoped
+(`to authenticated` with `qual = true`), letting any logged-in host read or modify any other
+host's event analytics. Fixed via migration `20260918011710_tighten_event_analytics_to_owning_host`
+— both policies now gated by `EXISTS (... e.host_id = auth.uid())`. **Not yet tested against real
+data** — the table is currently empty (0 rows, 0 distinct hosts as of 2026-12-06), so the
+host-scoping logic has only been verified by reading the policy SQL, not by exercising it against
+real cross-host rows. Test once events start producing analytics rows.
+
 ### Future only — do not build yet
 - Custom branding add-on (€49/event)
 - Venue licensing portal
@@ -416,19 +491,25 @@ the same object id with the retried bytes persisted. Fixed — see DECISION_LOG.
 
 ## 8. ENVIRONMENT VARIABLES
 
-| Variable | Scope | Sensitivity |
-|---|---|---|
-| `VITE_SUPABASE_URL` | Frontend + Server | Low |
-| `VITE_SUPABASE_ANON_KEY` | Frontend | Low |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server only | **High — never expose to frontend** |
-| `STRIPE_SECRET_KEY` | Server only | **High** |
-| `STRIPE_WEBHOOK_SECRET` | Server only | **High** |
-| `VITE_STRIPE_PUBLISHABLE_KEY` | Frontend | Low |
-| `STRIPE_PRICE_MOMENTO` | Server | Low |
-| `STRIPE_PRICE_CLASSIC` | Server | Low |
-| `STRIPE_PRICE_PREMIUM` | Server | Low |
-| `STRIPE_PRICE_ARCHIVE` | Server | Low |
-| `RESEND_API_KEY` | Server only (Production + Preview) | **High** |
+Actual Vercel configuration as of 2026-12-06 (names, targets, and Vercel's own `type` — never
+values):
+
+| Variable | Target(s) | Vercel type | Notes |
+|---|---|---|---|
+| `CRON_SECRET` | production | sensitive | Added 2026-12-06 — see DECISION_LOG.md |
+| `VITE_ADMIN_EMAIL` | development | sensitive | |
+| `VITE_ADMIN_EMAIL` | production | sensitive | |
+| `RESEND_API_KEY` | preview, production | sensitive | |
+| `STRIPE_WEBHOOK_SECRET` | preview, production | sensitive | |
+| `SUPABASE_SERVICE_ROLE_KEY` | preview, production | sensitive | **High — never expose to frontend** |
+| `STRIPE_SECRET_KEY` | development, preview, production | encrypted | **See §7 — should be Production+Preview only, type sensitive, and rolled** |
+| `VITE_STRIPE_PUBLISHABLE_KEY` | development, preview, production | encrypted | Frontend-safe by design |
+| `VITE_SUPABASE_URL` | production, preview, development | encrypted | Frontend-safe by design |
+| `VITE_SUPABASE_ANON_KEY` | production, preview, development | encrypted | Frontend-safe by design |
+
+`STRIPE_PRICE_MOMENTO` / `STRIPE_PRICE_CLASSIC` / `STRIPE_PRICE_PREMIUM` / `STRIPE_PRICE_ARCHIVE`
+are **not set in Vercel and not used anywhere in the code** (price IDs are hardcoded — see §7) —
+removed from this table; don't assume they exist.
 
 All server-only variables are set in Vercel dashboard. Frontend variables prefixed `VITE_` are also in `.env.local` for local dev.
 
@@ -449,6 +530,11 @@ All server-only variables are set in Vercel dashboard. Frontend variables prefix
 11. NEVER split App.jsx into multiple files
 12. NEVER modify email templates without confirming the change with Jack first
 13. ALWAYS — before ending any session that changed DB schema, RLS policies, or App.jsx behavior — propose one line for DECISION_LOG.md (see that file for the one-line format) and add it once Jack confirms.
+14. NEVER print the contents of any `.env` file. To check a variable exists, report its NAME only (e.g. `grep -c '^NAME=' .env.local` or list keys with values stripped).
+15. NEVER run `git stash` / `reset` / `checkout` / `restore` without explicit instruction.
+16. Verification-first: "fixed" means shown with live evidence. Access-control fixes are tested as
+    the restricted role with a positive control; test the failure path, not just the happy path;
+    sweep for the same bug pattern elsewhere; say **UNVERIFIED** when you can't prove something.
 
 ---
 
@@ -534,21 +620,22 @@ NEVER:
 
 ---
 
-## ANALYTICS LAYER — STATUS (13 June 2026)
+## ANALYTICS LAYER — STATUS (updated 2026-12-06, supersedes the 13 June 2026 note)
 
-COMPLETE AND LIVE IN PRODUCTION:
-  - event_analytics table in Supabase — 13 columns, RLS enabled, 3 policies
-  - api/record-event-analytics.js — deployed and tested
-  - api/cron-reveal-notify.js — analytics call wired in (fire and forget)
+LIVE IN PRODUCTION:
+  - `event_analytics` table — RLS enabled, now host-scoped (see §7, resolved 2026-09-18)
+  - `AlbumView`'s reveal-opened tracking `useEffect` (reads/writes `event_analytics.reveal_opened`)
+  - `AnalyticsDashboard` component exists in App.jsx
 
-WRITTEN BUT NOT YET DEPLOYED (complete tomorrow):
-  - AnalyticsDashboard component — written to App.jsx
-  - Reveal-opened tracking useEffect — written to App.jsx
-  - VITE_ADMIN_EMAIL=hello@eventsnapshotco.com — in .env.local and Vercel
+CURRENT STATE: `event_analytics` has **0 rows** as of 2026-12-06 — the table has never been
+exercised with real data, so the host-scoping fix above is verified by reading policy SQL only,
+not by a live test. `api/cron-reveal-notify.js`'s analytics call is dormant along with the rest of
+that cron (needs Vercel Pro — see §12).
 
-BLOCKER: hello@eventsnapshotco.com has no Supabase auth password set.
-  Set the password first, then start dev server, log in as that account,
-  confirm Analytics tab appears, then deploy via Vercel MCP.
+BLOCKER (from the original 13 June note) carried forward for reference: `hello@eventsnapshotco.com`
+needed a Supabase auth password before the admin analytics view could be used — Google Workspace is
+now live (see EMAIL section below), which should have resolved this; **not re-verified this
+session.**
 
 ---
 
@@ -556,17 +643,22 @@ BLOCKER: hello@eventsnapshotco.com has no Supabase auth password set.
 
   Vercel Pro        $20/month   — needed to activate email crons
   Supabase Pro      $25/month   — prevents free tier project pausing
-  Google Workspace  €5.20/month — business email inbox (set up before venue meetings)
+  Google Workspace  €5.20/month — business email inbox (now live, confirmed 2026-11-12)
   Resend            Free tier   — 3,000 emails/month sufficient for launch
-  TOTAL             ~€46/month
+  TOTAL             ~€46/month (recurring)
+
+  Professional Indemnity Insurance   ~€300–500/year (estimate, ANNUAL — not part of the monthly
+  total above) — required before switching Stripe to live mode. Jack to arrange.
 
 ---
 
 ## EMAIL — hello@eventsnapshotco.com
 
-  No working inbox exists. Resend is outbound only. Replies go nowhere.
-  Set up Google Workspace Starter before any venue or New Frontiers meetings.
-  This also resolves the Supabase auth password issue above.
+  Google Workspace is live (Jack confirmed 2026-11-12) — hello@eventsnapshotco.com now has a
+  working inbox; Resend remains the outbound sender for transactional email.
+  Still outstanding: confirm DKIM/SPF for Resend now that DNS is live (see §7), and update the
+  Privacy Policy's DPO section email from eventsnapshotco@gmail.com to hello@eventsnapshotco.com
+  (source has a `// TODO` marker for this — see §6).
 
 ---
 
