@@ -51,6 +51,7 @@ const VIDEO_FALLBACK = { width: 400, height: 533 }; // 3:4 fallback when camera 
 const MAX_UPLOAD_BYTES = 800 * 1024;
 const QUALITY_STEPS = [0.85, 0.75, 0.65, 0.55];
 const MAX_PHOTO_DIMENSION = 1200; // long-edge cap before upload — keeps files ~80–150 KB
+const SIGNED_URL_EXPIRY_SECONDS = 3600; // album view signed URLs — one viewing session, not security-critical
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GUEST_NAME_MAX_LEN = 60;
 const ADMIN_EMAIL = 'eventsnapshotco@gmail.com';
@@ -1096,13 +1097,39 @@ function AlbumView({ event, onBack, onApprove }) {
       .then(({ data, error }) => {
         if (error) {
           setFetchError("Failed to load photos. Please refresh.");
-        } else if (data) {
-          setPhotos(data.map(row => ({
-            url: supabase.storage.from('photos').getPublicUrl(row.storage_path).data.publicUrl,
-            taker: row.taker_name,
-            takenAt: row.created_at,
-          })));
+          setLoading(false);
+          return;
         }
+        if (!data || data.length === 0) {
+          setPhotos([]);
+          setLoading(false);
+          return;
+        }
+        return supabase.storage
+          .from('photos')
+          .createSignedUrls(data.map(row => row.storage_path), SIGNED_URL_EXPIRY_SECONDS)
+          .then(({ data: signed, error: signError }) => {
+            if (signError) {
+              setFetchError("Failed to load photos. Please refresh.");
+              setLoading(false);
+              return;
+            }
+            const urlByPath = new Map(signed.map(s => [s.path, s.signedUrl]));
+            setPhotos(
+              data
+                .map(row => {
+                  const url = urlByPath.get(row.storage_path);
+                  if (!url) console.error('No signed URL for photo:', row.storage_path);
+                  return { url, taker: row.taker_name, takenAt: row.created_at };
+                })
+                .filter(p => p.url)
+            );
+            setLoading(false);
+          });
+      })
+      .catch((err) => {
+        console.error('Failed to load album:', err);
+        setFetchError("Failed to load photos. Please refresh.");
         setLoading(false);
       });
   }, [event.id, revealed]);
@@ -1708,12 +1735,39 @@ function GuestAlbumView({ event, guestName, guestEmail }) {
       .then(({ data, error }) => {
         if (error) {
           setFetchError("Failed to load photos. Please refresh.");
-        } else if (data) {
-          setPhotos(data.map(row => ({
-            url: supabase.storage.from('photos').getPublicUrl(row.storage_path).data.publicUrl,
-            taker: row.taker_name,
-          })));
+          setLoading(false);
+          return;
         }
+        if (!data || data.length === 0) {
+          setPhotos([]);
+          setLoading(false);
+          return;
+        }
+        return supabase.storage
+          .from('photos')
+          .createSignedUrls(data.map(row => row.storage_path), SIGNED_URL_EXPIRY_SECONDS)
+          .then(({ data: signed, error: signError }) => {
+            if (signError) {
+              setFetchError("Failed to load photos. Please refresh.");
+              setLoading(false);
+              return;
+            }
+            const urlByPath = new Map(signed.map(s => [s.path, s.signedUrl]));
+            setPhotos(
+              data
+                .map(row => {
+                  const url = urlByPath.get(row.storage_path);
+                  if (!url) console.error('No signed URL for photo:', row.storage_path);
+                  return { url, taker: row.taker_name };
+                })
+                .filter(p => p.url)
+            );
+            setLoading(false);
+          });
+      })
+      .catch((err) => {
+        console.error('Failed to load album:', err);
+        setFetchError("Failed to load photos. Please refresh.");
         setLoading(false);
       });
   }, [event.id]);
